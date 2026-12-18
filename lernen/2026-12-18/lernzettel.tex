@@ -1,0 +1,181 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[ngerman]{babel}
+\usepackage[margin=16mm]{geometry}
+\usepackage{amsmath,amssymb,enumitem}
+\usepackage[hidelinks]{hyperref}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{3pt}
+\setlength{\emergencystretch}{3em}
+\setlist[itemize]{leftmargin=*,itemsep=3pt,topsep=2pt,parsep=0pt}
+\setlist[enumerate]{leftmargin=*,itemsep=5pt,topsep=3pt,parsep=0pt}
+\newcommand{\block}[2]{\subsection*{#1 {\normalfont\small (Folien S.~#2)}}}
+\newcommand{\qa}[2]{\item \textbf{#1}\\#2\par\vspace{2pt}}
+\pagestyle{plain}
+\begin{document}
+\begin{center}
+{\large\bfseries Lecture 10: Attacks on HW and Microarchitectures cont'd}\\[2pt]
+Security Engineering (622.755) -- Lernzettel 18.12.2026
+\end{center}
+{\small Nur Folien: Ein Transkript zu dieser Einheit fehlt; Seitenverweise meinen PDF-Seiten.}
+
+\section*{1. Muss ich wissen}
+\block{Set-associative Caches: woraus eine Adresse besteht}{4--5}
+\begin{itemize}
+\item Ein \textbf{Cache} ist in \textbf{Sets} mit je mehreren \textbf{Ways} geteilt; das Folienbeispiel nennt 64 Byte pro Cache Line, 1024 Sets und 8 Ways.
+\item Die Adresse zerfällt binär in \textbf{tag}, \textbf{index} (10 Bit, wählt das Set) und \textbf{offset} (6 Bit, wählt das Byte in der Line).
+\item Adressen mit gleichen Indexbits landen im selben Set, haben aber verschiedene Tags, und der Cache prüft alle 8 Tags eines Sets parallel.
+\item Passt kein Tag, ist es ein \textbf{cache miss} und der Block kommt aus der nächsten Cache-Ebene oder aus dem RAM.
+\item Der Cache ist eine \textbf{geteilte Ressource}, und bei voller 8-Way-Menge verdrängt die \textbf{LRU}-Regel die älteste Line.
+\end{itemize}
+\block{Prime+Probe: der Ablauf}{6}
+\begin{itemize}
+\item \textbf{Prime:} Der Angreifer füllt bestimmte Sets mit eigenen Daten und kennt danach deren Inhalt genau.
+\item \textbf{Victim:} Das Opfer greift geheimnisabhängig auf Speicher zu und verdrängt dabei Daten aus einem vorbereiteten Set.
+\item \textbf{Probe:} Der Angreifer greift seine Prime-Daten erneut an und misst die Zugriffszeit.
+\item \textbf{Inference:} Aus den verdrängten Sets schließt er auf die Speicherbereiche des Opfers und damit auf das Geheimnis.
+\end{itemize}
+\block{Warum das ein Secret leakt}{7}
+\begin{itemize}
+\item Ein \textbf{Cache hit} auf die Prime-Daten dauert etwa 5 ns, ein \textbf{cache miss} mit RAM-Zugriff etwa 100 ns.
+\item Schnell bedeutet: Das Opfer hat dieses Set nicht benutzt, langsam bedeutet: Es hat es benutzt.
+\item Der Angreifer erfährt nicht, welche Adresse, welcher Tag und welcher Way betroffen war.
+\item Das genügt, sobald das Geheimnis direkt steuert, \emph{welche} Adresse zugegriffen wird, etwa bei einem Lookup auf eine geheime Tabelle.
+\end{itemize}
+\block{AES als Musterbeispiel}{8}
+\begin{itemize}
+\item Klassisches Ziel ist der Lookup \texttt{access sbox[secret\_byte]}, weil der Index den Tabellenbereich direkt bestimmt.
+\item Auf Folie S.~9 steht die volle Form \texttt{sbox[plaintext\_byte \^{} key\_byte]}: Ein anderes Key-Byte trifft einen anderen S-Box-Index und damit ein anderes Set.
+\item Verschiedene Geheimnisse erzeugen verschiedene Sets, und durch häufige Wiederholung wird das Signal deterministisch und rauscharm.
+\item Der Angriff funktioniert, weil der Angreifer die Speicherlage der S-Box kennt oder lernen kann.
+\end{itemize}
+\block{Voraussetzungen und Mitigationen}{9--10}
+\begin{itemize}
+\item Voraussetzung ist grob bekanntes \textbf{memory layout} und ein Geheimnis, das den Zugriffspfad steuert.
+\item Regel der Folie: niemals datenabhängige Operationen zulassen, die ein Geheimnis verraten könnten.
+\item \textbf{Constant-time implementation} verlangt für alle Secret-Werte identische Speicherzugriffsfolgen, etwa durch Laden der ganzen S-Box.
+\item Ein \textbf{compiler barrier} verhindert, dass der Compiler ungenutzte Ladevorgänge wegoptimiert, und \textbf{memory fencing} macht die Reihenfolge der Zugriffe vorhersagbar.
+\item Alternativ läuft Krypto auf einem Secure Module ohne geteilten Cache oder nutzt Hardware-Befehle wie \textbf{HW AES}.
+\end{itemize}
+\block{Speculative Execution}{12--14}
+\begin{itemize}
+\item \textbf{Speculative execution} führt Arbeiten aus, die vielleicht nie gebraucht werden, statt auf Ergebnisse zu warten.
+\item Der \textbf{Branch Predictor} rät den wahrscheinlichen Pfad aus der bisherigen Verzweigungshistorie.
+\item Der \textbf{Branch Target Buffer (BTB)} speichert geratene Sprungziele und frühere Verzweigungen.
+\item \textbf{Fetch/Decode} holt Befehle und wandelt sie in Mikro-Operationen, der \textbf{Reorder Buffer} führt sie out-of-order und spekulativ aus.
+\item Erst die \textbf{Commit Stage} macht Ergebnisse dauerhaft, weshalb Prüfungen nur dort greifen.
+\end{itemize}
+\block{Meltdown}{16--18}
+\begin{itemize}
+\item \textbf{Meltdown} nutzt aus, dass Rechteprüfungen erst beim Commit erfolgen und in der spekulativen Phase ausbleiben.
+\item Der Prozessor liest verbotenen Kernel-Speicher, erkennt den Fehler, rollt zurück und hat die Daten trotzdem im Cache.
+\item Im Codebeispiel folgt auf \texttt{x = *secret\_banned\_data} der Zugriff \texttt{y = array[x]}, der die Line ins Cache bringt.
+\item Anschließend misst der Angreifer mit Prime+Probe \texttt{array} durch und gewinnt das Byte, also eine \textbf{privilege escalation}.
+\item Der Fix ist \textbf{Kernel Page Table Isolation (KPTI)}: eine harte Barriere zwischen User- und Kernel-Speicher verhindert Spekulation über die Grenze.
+\end{itemize}
+\block{Spectre: warum es grundsätzlicher ist}{22--23}
+\begin{itemize}
+\item Der Unterschied liegt im angegriffenen Bauteil: Meltdown trifft die Rechteisolation des Reorder Buffers, Spectre die Branch Prediction.
+\item Bei Spectre wird keine sichtbare Security Property verletzt, sondern die Optimierung selbst zum Risiko.
+\item Es ist generischer und ohne Software-Mitigation, der Fix muss auf Hardware-Ebene erfolgen.
+\item Die Folie trennt \textbf{Spectre v1} (Branch Predictor, Conditional Branch) und \textbf{Spectre v2} (BTB, Function Call Redirection).
+\end{itemize}
+\block{Spectre v1: Bounds Check aushebeln}{24--25}
+\begin{itemize}
+\item Der Angreifer ruft den Code oft mit gültigem \texttt{x} auf, bis der Predictor „branch meist genommen“ gelernt hat.
+\item Dann liefert er ein Out-of-Bounds-\texttt{x}, etwa 928309183902 bei einer \texttt{array\_size} von 100.
+\item Der Prozessor betritt den Rumpf spekulativ, obwohl die Prüfung real falsch ist, und liest \texttt{y = array[x]}.
+\item Spekulativ folgt \texttt{z = array2[y]}, das genau eine Line von \texttt{array2} lädt.
+\item Der Angreifer timet \texttt{array2}: Die schnelle Stelle ist der geleakte Index und damit das Secret Byte.
+\end{itemize}
+\block{Spectre v2: indirekte Sprünge vergiften}{26--27}
+\begin{itemize}
+\item \textbf{Spectre v2} vergiftet die Vorhersage indirekter Sprünge, sodass die CPU spekulativ an ein vom Angreifer gewähltes Ziel springt.
+\item Der Ablauf entspricht v1, nur sind Schritt 1 und 2 anders: mistrainiert wird der indirekte Predictor beziehungsweise die BTB.
+\item v1 hebelt Software-Bounds-Checks aus, v2 kapert den Kontrollfluss.
+\item Beides verlangt Hardware-Fixes, Software-Patches kosten Performance und stellen Designannahmen von Prozessoren infrage.
+\end{itemize}
+\block{TPM: was es ist und was es soll}{32--35}
+\begin{itemize}
+\item Ein \textbf{Trusted Platform Module} ist ein On-Chip-Bauteil, das manipulationssicher und selbst dann nachweisbar korrekt sein soll, wenn das restliche System es nicht ist.
+\item Es besteht aus Krypto-Hardware mit Secure RNG, kleinem Speicher und persistentem Keystore; Schlüsselmaterial verlässt das Gerät nie im Klartext.
+\item Schutzziele sind umfassende Code-Verifikation gegen persistente Malware und die Rolle als \textbf{root of trust} beziehungsweise CA für Systemintegrität.
+\item Das \textbf{EK-Zertifikat} wird vom Hersteller ausgestellt und signiert und zertifiziert den primären Endorsement Key.
+\item \textbf{Measured Boot} misst jede Stufe vor der Übergabe und verlängert die Digests in \textbf{PCRs}, woraus eine Vertrauenskette entsteht.
+\end{itemize}
+\newpage
+\block{Enclaves und die zwei Bedrohungsmodelle}{36--37}
+\begin{itemize}
+\item Das TPM-Modell nimmt an, alles messen und verifizieren zu können, und setzt korrekte Firmware voraus.
+\item Das Enclave-Modell nimmt eine potenziell feindliche Umgebung an und schafft eine Zuflucht für privaten Code und private Daten.
+\item Eine \textbf{Enclave} ist eine isolierte Ausführungsumgebung im Prozessor, verschlüsselt beim Ein- und Austritt und ist selbst für Root unsichtbar.
+\item Genannte Varianten sind \textbf{Trustzone} (ARM, Mobile/Embedded), \textbf{Intel SGX} (untrusted Environment) und \textbf{AMD SEV} (Cloud-VMs).
+\end{itemize}
+\block{TEE-Probleme: Seitenkanäle}{38}
+\begin{itemize}
+\item Laut Herstellern liegen Seitenkanäle in TEEs „out of scope“.
+\item Ohne geteilten Speicher entfällt \textbf{Flush+Reload}, und Branch Prediction wird schwerer, weil SGX-Aktivität nicht in Performance Countern auftaucht.
+\item \textbf{Prime+Probe} bleibt möglich, etwa von einer Enclave in eine benachbarte.
+\item Ein Angriff aus einer anderen Enclave ist für das System unsichtbar.
+\end{itemize}
+\block{SEV: gefälschte Attestierung}{39--41}
+\begin{itemize}
+\item \textbf{AMD SEV} verschlüsselt den Speicher jeder geschützten VM mit eigenem Schlüssel, sodass der Hypervisor ihn nicht im Klartext liest.
+\item Ein Downgrade der Firmware auf eine alte, verwundbare Version kann den Root Encryption Key leaken, potenziell über das ganze Ökosystem.
+\item Der bösartige Cloud-Provider kann komplett \textbf{fake enclave environments} erzeugen und Attestation-Hashes fabrizieren.
+\item Er emuliert sichere Ausführung ohne echte Hardware-Isolation und spart sich Performancekosten.
+\item Das ist eine systemische Schwachstelle ohne Software-Fix und zerstört das Vertrauen in eine ganze Enclave-Generation.
+\end{itemize}
+\block{Plundervolt}{42}
+\begin{itemize}
+\item \textbf{Plundervolt} senkt als Root-user per Undervolting die Versorgungsspannung, bis Bits kippen.
+\item Damit lassen sich etwa Pointer so verändern, dass sie aus der Enclave hinauszeigen, um Integritätsprüfungen zu umgehen oder Secrets herauszuleiten.
+\end{itemize}
+\block{Fazit der Einheit}{28, 43}
+\begin{itemize}
+\item Fazit der Folien: HW-Garantien sind nicht die erwarteten, man muss Seitenkanäle mitdenken.
+\item Trusted Environments sind nicht per Default vertrauenswürdig, ihre Grenzen muss man kennen.
+\item Security endet nicht beim Programmiermodell, und eigenes Krypto schreibt man nicht selbst.
+\end{itemize}
+
+\section*{2. Hinweise der Lehrperson}
+{\small Folienangaben, kein Transkript vorhanden.}
+\block{Prüfungsrelevanz und Fragetypen}{44--46}
+\begin{itemize}
+\item Die Fragen S. 45--46 sind ausdrücklich \textbf{relevant für den letzten Minitest am 8. Januar} und bilden damit den Kern des Lernstoffs.
+\item Erwartet werden die drei Phasen von Prime+Probe und die Erklärung, wie Evictions das Secret verraten.
+\item Erwartet werden außerdem die Timing-Unterschiede zwischen Hit und Miss sowie die Verwundbarkeit des AES-S-Box-Lookups.
+\item Dazu kommen Meltdown, Spectre, deren Unterschied und Plundervolt sowie die Frage, wie diese Angriffe das Bedrohungsmodell für TPMs und Enclaves verändern.
+\item Für TPM und Enclave werden Definition und die Security-Grenzen der Trusted Environments abgefragt.
+\end{itemize}
+
+\section*{3. Gut zu wissen}
+\block{Speculative-Execution-Lücken seit 2017}{15}
+\begin{itemize}
+\item Seit 2017 wurden mehrere Lücken in Implementierungen spekulativer Ausführung gefunden.
+\item Die Folie nennt Foreshadow, Meltdown, Microarchitectural Data Sampling, Spectre, SPOILER und Pacman.
+\item Gemeinsam ist ihnen die mögliche Rechteausweitung über Mikroarchitektur.
+\end{itemize}
+\block{Hardware-Funktionen und ihre Grenzen}{30--31, 47}
+\begin{itemize}
+\item Als HW-Unterstützung nennt die Folie HW AES, TPMs, Enclaves, \textbf{Physically Unclonable Functions} und Memory Safety über \textbf{CHERI/MTE}.
+\item TPMs liefern kryptografische Geräteintegration, Enclaves isolierte Ausführungsumgebungen.
+\item PUFs nutzen Fertigungsschwankungen als Fingerprint, CHERI und MTE stützen sicherere Software.
+\item Vertiefung ist das auf S.~47 angegebene Buchkapitel in Ross Andersons \emph{Security Engineering}, Third Edition.
+\end{itemize}
+
+\section*{4. Selbsttest}
+{\small Zehn Fragen mit Antworten im Stil der Fragenfolien S.~45--46.}
+\begin{enumerate}
+\qa{Welche drei Hauptphasen hat Prime+Probe?}{Prime (Sets mit eigenen Daten füllen), Probe (eigene Daten erneut zugreifen und Zeit messen) und Inference (aus den verdrängten Sets auf die Speicherzugriffe des Opfers schließen); das Opfer läuft dazwischen.}
+\qa{Wie schließt der Angreifer aus Evictions auf ein Secret?}{Er kennt die vorbereiteten Sets und erkennt am langsamen Zugriff, welches Set das Opfer benutzt hat; bei geheimnisgesteuerten Indizes verrät das Set den Secret-Wert.}
+\qa{Warum unterscheiden sich die Zeiten bei Prime+Probe?}{Ein Hit auf die eigene Line kostet etwa 5 ns, ein Miss mit RAM-Zugriff etwa 100 ns, und diese Größenordnung ist messbar.}
+\qa{Warum ist der AES-S-Box-Lookup besonders angreifbar?}{Der Lookup \texttt{sbox[secret\_byte]} macht das Schlüsselbyte direkt zum Tabellenindex, sodass verschiedene Bytes verschiedene Cache-Sets treffen.}
+\qa{Wie implementiert man Krypto seitenkanalresistent?}{Konstantzeit, also für alle Secrets identische Zugriffsfolgen, etwa vollständiges Laden der S-Box, dazu Compiler-Barrier, Memory Fencing, HW-AES oder ein Secure Module ohne geteilten Cache.}
+\qa{Was ist Meltdown, und wie funktioniert es?}{Ein Angriff, der verbotenen Kernel-Speicher spekulativ liest, weil die Rechteprüfung erst beim Commit greift, und das Byte dann über einen zweiten, cachewirksamen Zugriff mit Prime+Probe ausliest.}
+\qa{Was ist Spectre, und wie funktioniert es?}{Ein Angriff, der die Branch Prediction mistrainiert, sodass die CPU einen verbotenen Pfad spekulativ ausführt und das gelesene Byte über einen Cache-Zugriff leakt.}
+\qa{Worin unterscheiden sich Spectre und Meltdown?}{Meltdown greift die Rechteisolation des Reorder Buffers an und ist mit KPTI behebbar, Spectre manipuliert Branch Predictor beziehungsweise BTB und verlangt Hardware-Fixes.}
+\qa{Was ist Plundervolt?}{Ein Angriff, bei dem ein Root-Nutzer die Spannung absenkt, bis Bits kippen, um Enclave-Integrität zu brechen, etwa Pointer nach außen zeigen zu lassen.}
+\qa{Wie ändern diese Angriffe das Bedrohungsmodell für TPMs und Enclaves?}{Die HW-Garantien gelten nur relativ zu Seitenkanälen und Spannungsangriffen; Enclaves sind selbst für Root-Admins angreifbar, ihre Attestierung ist fälschbar, es bleiben nur die genannten Grenzen der Garantien.}
+\end{enumerate}
+\end{document}
